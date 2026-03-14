@@ -27,9 +27,10 @@ cp .env.example .env
 ```
 
 ### 5. Run the bot
+In main() of trading_bot.py, select stocks to trade, window_size and data_frequency. 
 ```bash
 # From the root directory
-python main.py
+python trading_bot.py
 ```
 
 ### Every time you open a new terminal, activate the virtual environment
