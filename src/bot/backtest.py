@@ -1,0 +1,115 @@
+from ibapi.client import *
+from ibapi.wrapper import *
+import pandas as pd
+from datetime import datetime
+from strategy import AccountData, Strategy, Order
+from historical_data import IBKRHistoricalDataLoader
+
+class BackTest():
+
+    """Parameters:
+        strategy (Strategy): The trading strategy to backtest.
+        start_date (datetime): The starting date for the backtest.
+        end_date (datetime): The ending date for the backtest.
+        account_data (AccountData): The account data for the backtest.
+        tickers (list[str]): A list of stock tickers to include in the backtest (e.g., ["AAPL", "MSFT"]).
+        data_frequency (int): The frequency of historical data bars in minutes (e.g., 60 for 1-hour bars).
+        window_size (int): The number of historical bars to provide to the strategy for generating orders."""
+
+    def __init__(self, strategy: Strategy, start_date: datetime, end_date: datetime, account_data: AccountData, tickers: list[str]):
+
+        self.strategy = strategy
+        self.start_date = start_date
+        self.end_date = end_date
+        self.account_data = account_data
+        self.tickers = tickers
+
+    def run_backtest(self) -> pd.DataFrame:
+        """
+        Runs a backtest of the given strategy over historical data between start_date and end_date.
+        
+        Parameters:
+            strategy (Strategy): The trading strategy to backtest.
+            start_date (datetime): The starting date for the backtest.
+            end_date (datetime): The ending date for the backtest.
+            account_data (AccountData): The account data for the backtest.
+            tickers (list[str]): A list of stock tickers to include in the backtest (e.g., ["AAPL", "MSFT"]).
+            data_frequency (int): The frequency of historical data bars in minutes (e.g., 60 for 1-hour bars).
+            window_size (int): The number of historical bars to provide to the strategy for generating orders.
+
+        Returns:
+            backtest_results (pd.DataFrame): A DataFrame containing the backtest results, including account value and positions over time.
+        """
+
+        # Load historical data for the specified tickers and date range
+        data_loader = IBKRHistoricalDataLoader()
+        historical_data = data_loader.load_historical_data(self.start_date, self.end_date, self.tickers, self.strategy.data_frequency)
+        print(f"Loaded historical data with {len(historical_data)} rows")
+        print(f"Head: {historical_data.head(20)}")
+        
+        # Run the backtest by iterating through the historical data and generating orders based on the strategy
+        current_from_idx = 0
+        current_to_idx = (self.strategy.window_size + 1 ) * len(self.tickers)  # initial window size based on strategy requirements and number of tickers
+        backtest_rows = []
+        while current_to_idx <= len(historical_data):
+
+            # Get the historical data for the current window
+            data_window = historical_data.iloc[current_from_idx:current_to_idx]
+            print(f"Processing data from {data_window['Date'].min()} to {data_window['Date'].max()} with {len(data_window)} rows")
+
+            # Get the current prices for each ticker
+            current_prices = data_window.groupby('Ticker')['Close'].last().to_dict()
+            print(f"Current prices at {data_window['Date'].max()}: {current_prices}")
+            
+            # Generate orders based on the strategy and the current data window
+            orders = self.strategy.get_orders(data_window, self.account_data)
+            
+            # Process the generated orders (e.g., update account data, calculate P&L, etc.)
+            old_balance = self.account_data.balance
+            self.process_orders(orders, self.account_data, current_prices)
+
+            # Estimate the current value of the account
+            account_value = self.account_data.estimate_account_value(current_prices)
+            backtest_rows.append({
+                "date": data_window['Date'].max(),
+                "account_value": account_value["total_value"],
+                "positions": account_value["position_values"],
+                "old balance": old_balance,
+                "new balance": self.account_data.balance
+            })
+
+            # Move the window forward
+            current_from_idx += len(self.tickers)
+            current_to_idx += len(self.tickers)
+
+        # Sort backtest results by date
+        backtest_results = pd.DataFrame(backtest_rows)
+        backtest_results.sort_values(by="date", inplace=True)
+        return backtest_results
+
+    def process_orders(self, orders: list[Order], account_data: AccountData, current_prices: dict[str, float]) -> None:
+        """
+        Processes a list of generated orders by updating the account data accordingly.
+        
+        Parameters:
+            orders (list[Order]): A list of Order objects generated by the strategy.
+            account_data (AccountData): The current account data to be updated based on the orders.
+            current_prices (dict[str, float]): A dictionary mapping ticker symbols to their current prices.
+        """
+
+        for order in orders:
+            # Example processing logic (this can be expanded based on your specific order types and execution rules)
+            if order.action_type == 1:
+                cost = order.quantity * current_prices.get(order.ticker, 0)
+                if account_data.balance >= cost:
+                    account_data.balance -= cost
+                    account_data.positions[order.ticker] = account_data.positions.get(order.ticker, 0) + order.quantity
+                else:
+                    print(f"Insufficient balance to execute BUY order for {order.ticker}")
+            elif order.action_type == -1:
+                if account_data.positions.get(order.ticker, 0) >= order.quantity:
+                    revenue = order.quantity * current_prices.get(order.ticker, 0)
+                    account_data.balance += revenue
+                    account_data.positions[order.ticker] -= order.quantity
+                else:
+                    print(f"Insufficient shares to execute SELL order for {order.ticker}")
